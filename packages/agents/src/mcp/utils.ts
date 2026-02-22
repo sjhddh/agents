@@ -28,6 +28,23 @@ export const MCP_MESSAGE_HEADER = "cf-mcp-message";
 
 const MAXIMUM_MESSAGE_SIZE_BYTES = 4 * 1024 * 1024; // 4MB
 
+const createErrorResponse = (
+  code: number,
+  message: string,
+  status: number,
+  headers?: HeadersInit
+) => {
+  const body = JSON.stringify({
+    jsonrpc: "2.0",
+    error: {
+      code,
+      message
+    },
+    id: null
+  });
+  return new Response(body, { status, headers });
+};
+
 export const createStreamingHttpHandler = (
   basePath: string,
   namespace: DurableObjectNamespace<McpAgent>,
@@ -51,30 +68,20 @@ export const createStreamingHttpHandler = (
           !acceptHeader?.includes("application/json") ||
           !acceptHeader.includes("text/event-stream")
         ) {
-          const body = JSON.stringify({
-            error: {
-              code: -32000,
-              message:
-                "Not Acceptable: Client must accept both application/json and text/event-stream"
-            },
-            id: null,
-            jsonrpc: "2.0"
-          });
-          return new Response(body, { status: 406 });
+          return createErrorResponse(
+            -32000,
+            "Not Acceptable: Client must accept both application/json and text/event-stream",
+            406
+          );
         }
 
         const ct = request.headers.get("content-type");
         if (!ct || !ct.includes("application/json")) {
-          const body = JSON.stringify({
-            error: {
-              code: -32000,
-              message:
-                "Unsupported Media Type: Content-Type must be application/json"
-            },
-            id: null,
-            jsonrpc: "2.0"
-          });
-          return new Response(body, { status: 415 });
+          return createErrorResponse(
+            -32000,
+            "Unsupported Media Type: Content-Type must be application/json",
+            415
+          );
         }
 
         // Check content length against maximum allowed size
@@ -83,15 +90,11 @@ export const createStreamingHttpHandler = (
           10
         );
         if (contentLength > MAXIMUM_MESSAGE_SIZE_BYTES) {
-          const body = JSON.stringify({
-            error: {
-              code: -32000,
-              message: `Request body too large. Maximum size is ${MAXIMUM_MESSAGE_SIZE_BYTES} bytes`
-            },
-            id: null,
-            jsonrpc: "2.0"
-          });
-          return new Response(body, { status: 413 });
+          return createErrorResponse(
+            -32000,
+            `Request body too large. Maximum size is ${MAXIMUM_MESSAGE_SIZE_BYTES} bytes`,
+            413
+          );
         }
 
         let sessionId = request.headers.get("mcp-session-id");
@@ -100,15 +103,7 @@ export const createStreamingHttpHandler = (
         try {
           rawMessage = await request.json();
         } catch (_error) {
-          const body = JSON.stringify({
-            error: {
-              code: -32700,
-              message: "Parse error: Invalid JSON"
-            },
-            id: null,
-            jsonrpc: "2.0"
-          });
-          return new Response(body, { status: 400 });
+          return createErrorResponse(-32700, "Parse error: Invalid JSON", 400);
         }
 
         // Make sure the message is an array to simplify logic
@@ -124,15 +119,11 @@ export const createStreamingHttpHandler = (
         // Try to parse each message as JSON RPC. Fail if any message is invalid
         for (const msg of arrayMessage) {
           if (!JSONRPCMessageSchema.safeParse(msg).success) {
-            const body = JSON.stringify({
-              error: {
-                code: -32700,
-                message: "Parse error: Invalid JSON-RPC message"
-              },
-              id: null,
-              jsonrpc: "2.0"
-            });
-            return new Response(body, { status: 400 });
+            return createErrorResponse(
+              -32700,
+              "Parse error: Invalid JSON-RPC message",
+              400
+            );
           }
         }
 
@@ -146,45 +137,31 @@ export const createStreamingHttpHandler = (
         );
 
         if (!!maybeInitializeRequest && sessionId) {
-          const body = JSON.stringify({
-            error: {
-              code: -32600,
-              message:
-                "Invalid Request: Initialization requests must not include a sessionId"
-            },
-            id: null,
-            jsonrpc: "2.0"
-          });
-          return new Response(body, { status: 400 });
+          return createErrorResponse(
+            -32600,
+            "Invalid Request: Initialization requests must not include a sessionId",
+            400
+          );
         }
 
         // The initialization request must be the only request in the batch
         if (!!maybeInitializeRequest && messages.length > 1) {
-          const body = JSON.stringify({
-            error: {
-              code: -32600,
-              message:
-                "Invalid Request: Only one initialization request is allowed"
-            },
-            id: null,
-            jsonrpc: "2.0"
-          });
-          return new Response(body, { status: 400 });
+          return createErrorResponse(
+            -32600,
+            "Invalid Request: Only one initialization request is allowed",
+            400
+          );
         }
 
         // If an Mcp-Session-Id is returned by the server during initialization,
         // clients using the Streamable HTTP transport MUST include it
         // in the Mcp-Session-Id header on all of their subsequent HTTP requests.
         if (!maybeInitializeRequest && !sessionId) {
-          const body = JSON.stringify({
-            error: {
-              code: -32000,
-              message: "Bad Request: Mcp-Session-Id header is required"
-            },
-            id: null,
-            jsonrpc: "2.0"
-          });
-          return new Response(body, { status: 400 });
+          return createErrorResponse(
+            -32000,
+            "Bad Request: Mcp-Session-Id header is required",
+            400
+          );
         }
 
         // If we don't have a sessionId, we are serving an initialization request
@@ -207,15 +184,7 @@ export const createStreamingHttpHandler = (
         } else if (!isInitialized) {
           // if we have gotten here, then a session id that was never initialized
           // was provided
-          const body = JSON.stringify({
-            error: {
-              code: -32001,
-              message: "Session not found"
-            },
-            id: null,
-            jsonrpc: "2.0"
-          });
-          return new Response(body, { status: 404 });
+          return createErrorResponse(-32001, "Session not found", 404);
         }
 
         // We've evaluated all the error conditions! Now it's time to establish
@@ -251,15 +220,11 @@ export const createStreamingHttpHandler = (
           console.error("Failed to establish WebSocket connection");
 
           await writer.close();
-          const body = JSON.stringify({
-            error: {
-              code: -32001,
-              message: "Failed to establish WebSocket connection"
-            },
-            id: null,
-            jsonrpc: "2.0"
-          });
-          return new Response(body, { status: 500 });
+          return createErrorResponse(
+            -32001,
+            "Failed to establish WebSocket connection",
+            500
+          );
         }
 
         // Accept the WebSocket
@@ -343,30 +308,20 @@ export const createStreamingHttpHandler = (
         const acceptHeader = request.headers.get("accept");
         // The client MUST include an Accept header, listing both application/json and text/event-stream as supported content types.
         if (!acceptHeader?.includes("text/event-stream")) {
-          const body = JSON.stringify({
-            jsonrpc: "2.0",
-            error: {
-              code: -32000,
-              message: "Not Acceptable: Client must accept text/event-stream"
-            },
-            id: null
-          });
-          return new Response(body, { status: 406 });
+          return createErrorResponse(
+            -32000,
+            "Not Acceptable: Client must accept text/event-stream",
+            406
+          );
         }
 
         // Require sessionId
         const sessionId = request.headers.get("mcp-session-id");
         if (!sessionId)
-          return new Response(
-            JSON.stringify({
-              error: {
-                code: -32000,
-                message: "Bad Request: Mcp-Session-Id header is required"
-              },
-              id: null,
-              jsonrpc: "2.0"
-            }),
-            { status: 400 }
+          return createErrorResponse(
+            -32000,
+            "Bad Request: Mcp-Session-Id header is required",
+            400
           );
 
         // Create SSE stream
@@ -384,14 +339,7 @@ export const createStreamingHttpHandler = (
         );
         const isInitialized = await agent.getInitializeRequest();
         if (!isInitialized) {
-          return new Response(
-            JSON.stringify({
-              jsonrpc: "2.0",
-              error: { code: -32001, message: "Session not found" },
-              id: null
-            }),
-            { status: 404 }
-          );
+          return createErrorResponse(-32001, "Session not found", 404);
         }
 
         const existingHeaders: Record<string, string> = {};
@@ -461,16 +409,11 @@ export const createStreamingHttpHandler = (
       } else if (request.method === "DELETE") {
         const sessionId = request.headers.get("mcp-session-id");
         if (!sessionId) {
-          return new Response(
-            JSON.stringify({
-              jsonrpc: "2.0",
-              error: {
-                code: -32000,
-                message: "Bad Request: Mcp-Session-Id header is required"
-              },
-              id: null
-            }),
-            { status: 400, headers: corsHeaders(request, options.corsOptions) }
+          return createErrorResponse(
+            -32000,
+            "Bad Request: Mcp-Session-Id header is required",
+            400,
+            corsHeaders(request, options.corsOptions)
           );
         }
         const agent = await getAgentByName(
@@ -480,13 +423,11 @@ export const createStreamingHttpHandler = (
         );
         const isInitialized = await agent.getInitializeRequest();
         if (!isInitialized) {
-          return new Response(
-            JSON.stringify({
-              jsonrpc: "2.0",
-              error: { code: -32001, message: "Session not found" },
-              id: null
-            }),
-            { status: 404, headers: corsHeaders(request, options.corsOptions) }
+          return createErrorResponse(
+            -32001,
+            "Session not found",
+            404,
+            corsHeaders(request, options.corsOptions)
           );
         }
         // .destroy() passes an uncatchable Error, so we make sure we first return
@@ -504,15 +445,7 @@ export const createStreamingHttpHandler = (
     }
 
     // Route not found
-    const body = JSON.stringify({
-      error: {
-        code: -32000,
-        message: "Not found"
-      },
-      id: null,
-      jsonrpc: "2.0"
-    });
-    return new Response(body, { status: 404 });
+    return createErrorResponse(-32000, "Not found", 404);
   };
 };
 
